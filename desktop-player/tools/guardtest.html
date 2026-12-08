@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- Checks the shader budget on the real GPU (tools/capture.mjs with CAPTURE_GPU=1):
+     the loop budget's starting scale, the load-time probe and frame budget, the frame timeout,
+     turning off and refusing, and what the four samples cost. ?w=3840&h=2160
+     Results are PUT to test-packs/guardtest.json; the title is "DONE pass=N fail=M".
+     Every heavy case here stays far below the driver's 2 s timeout (the worst single frame is
+     about 140 ms). GPL-3.0-or-later. -->
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#000}</style></head>
+<body><div id="stage"></div>
+<script src="../player.js"></script>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const w = Number(q.get('w')) || 3840, h = Number(q.get('h')) || 2160;
+  const stage = document.getElementById('stage');
+  stage.style.cssText = `width:${w}px;height:${h}px`;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const NOISE = `float hash(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 q) { vec2 i = floor(q), f = fract(q); vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y); }\n`;
+  const SHADERS = {
+    // 64 x 64 = 4096 noise octaves per pixel: four times the loop budget (animated, so frames get measured).
+    heavy: NOISE + `void mainImage(out vec4 c, in vec2 p) { float a = 0.0;
+  for (int i = 0; i < 64; i++) { for (int j = 0; j < 64; j++) { a += vnoise(p * 0.01 + vec2(float(i), float(j) + iTime)); } }
+  c = vec4(vec3(fract(a * 0.01)), 1.0); }`,
+    // Cheap at first (and in the probe), 2000 octaves per pixel after 2 s: only the timeout sees it.
+    late: NOISE + `void mainImage(out vec4 c, in vec2 p) { float a = 0.0; int n = iTime > 2.0 ? 2000 : 1;
+  for (int i = 0; i < n; i++) { a += vnoise(p * 0.01 + vec2(float(i))); }
+  c = vec4(vec3(fract(a * 0.01)), 1.0); }`,
+    // 1000 x 1000: almost a thousand times the budget.
+    extreme: NOISE + `void mainImage(out vec4 c, in vec2 p) { float a = 0.0;
+  for (int i = 0; i < 1000; i++) { for (int j = 0; j < 1000; j++) { a += vnoise(p + vec2(float(i), float(j))); } }
+  c = vec4(a); }`,
+    endless: `void mainImage(out vec4 c, in vec2 p) { float a = 0.0; while (a < 1.0) { a += 0.1; } c = vec4(a); }`,
+  };
+  const packOf = (name) => ({ files: new Map([
+    ['manifest.json', new Blob([JSON.stringify({ format: 1, name, layers: [{ type: 'shader', src: 'a.frag' }] })])],
+    ['a.frag', new Blob([SHADERS[name]])],
+  ]) });
+
+  const lines = [];
+  let pass = 0, fail = 0;
+  const check = (name, ok, detail) => { ok ? pass++ : fail++; lines.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? '  (' + detail + ')' : ''}`); };
+  const out = { size: `${w}x${h}`, cases: {}, samples: {} };
+  const warnings = [];
+  const player = new PlanetariumPlayer.Player(stage, {
+    pauseWhenHidden: false, trackPointer: false, trackClicks: false, ambient: false,
+    onWarning: (m) => warnings.push(m),
+  });
+  for (let i = 0; i < 50 && player.canvas.width !== w; i++) await wait(20);
+  const gl = player.gl;
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  out.renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '';
+  out.timerQuery = !!player._timer;
+
+  async function run(name, source, ms) {
+    warnings.length = 0;
+    await player.load(source);
+    const atLoad = player.budgetReport();
+    await wait(ms);
+    const after = player.budgetReport();
+    out.cases[name] = { atLoad, after, fps: +player.stats.fps.toFixed(1), warnings: warnings.slice() };
+    return { atLoad, after };
+  }
+
+  // Loop budget + probe + frame budget.
+  let r = await run('heavy', packOf('heavy'), 3000);
+  const heavy = r.after[0];
+  check('heavy: loaded, not refused', !!heavy && !heavy.disabled);
+  check('heavy: render scale lowered to fit', !!heavy && heavy.scale < 0.5, heavy && `scale ${heavy.scale}, predicted ${heavy.predictedMs} ms`);
+  check('heavy: measured frame under the timeout', !!heavy && heavy.gpuMs !== null && heavy.gpuMs < 50, heavy && `GPU ${heavy.gpuMs} ms`);
+
+  // Frame timeout: only the measured frames can catch this one.
+  r = await run('late', packOf('late'), 6000);
+  const late0 = r.atLoad[0], late = r.after[0];
+  check('late: full size at load (probe saw it cheap)', !!late0 && late0.scale === 1, late0 && `scale ${late0.scale}`);
+  check('late: timeout lowered the scale once, not twice for frames in flight', !!late && late.scale === 0.5 && !late.disabled,
+    late && `scale ${late.scale}, GPU ${late.gpuMs} ms, disabled ${late.disabled}`);
+  check('late: settles under the timeout', !!late && (late.disabled || late.gpuMs < 50), late && `GPU ${late.gpuMs} ms`);
+
+  // Far over the budget: off at load, the rest of the pack would still show.
+  r = await run('extreme', packOf('extreme'), 300);
+  check('extreme: turned off at load with a warning', r.after.length === 0 && out.cases.extreme.warnings.some((m) => /turned off/.test(m)),
+    out.cases.extreme.warnings.join(' | '));
+  r = await run('endless', packOf('endless'), 300);
+  check('while loop: refused', r.after.length === 0 && out.cases.endless.warnings.some((m) => /refused/.test(m)), out.cases.endless.warnings.join(' | '));
+
+  // The four samples at this size.
+  for (const s of ['night-balcony', 'plasma', 'ripple', 'dunes']) {
+    warnings.length = 0;
+    await player.load(`../../app/src/main/assets/samples/${s}/`);
+    await wait(2500);
+    out.samples[s] = { layers: player.budgetReport(), fps: +player.stats.fps.toFixed(1), warnings: warnings.slice() };
+  }
+  check('samples: none lowered or turned off',
+    Object.values(out.samples).every((x) => x.layers.every((l) => !l.disabled && l.scale === 1)),
+    Object.entries(out.samples).map(([k, v]) => `${k}: ${v.layers.map((l) => `${l.predictedMs}ms/gpu ${l.gpuMs}`).join(',')}`).join('; '));
+
+  player.destroy();
+  out.lines = lines;
+  await fetch('../test-packs/guardtest.json', { method: 'PUT', body: JSON.stringify(out, null, 1) });
+  document.title = `DONE pass=${pass} fail=${fail}`;
+})().catch((e) => { document.title = 'ERROR ' + (e.stack || e); });
+</script>
+</body></html>

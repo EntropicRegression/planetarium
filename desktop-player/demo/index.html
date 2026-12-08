@@ -1,0 +1,151 @@
+<!doctype html>
+<!--
+  Planetarium desktop player: demo and capture page. GPL-3.0-or-later.
+  Source: https://github.com/EntropicRegression/planetarium (desktop-player/)
+
+  Serve the repository root over HTTP (the player fetches pack files), then open
+    /desktop-player/demo/                     interactive demo, the player in a box beside a panel
+    /desktop-player/demo/?pack=<url>&capture=1&w=1080&h=2400&t=4
+                                              one deterministic frame at t seconds, for screenshots
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>Planetarium desktop player</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #15161c; color: #dde; }
+  .demo { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+  .panel { padding: 16px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .panel label { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  /* The player does not assume it owns the page: here it fills a rounded box. */
+  .stage { margin: 16px; border-radius: 12px; overflow: hidden; position: relative; }
+  .stats, .warnings { font: 12px ui-monospace, monospace; white-space: pre-wrap; color: #9ab; }
+  .warnings { color: #e9a; }
+  .notice { font-size: 11px; color: #789; margin-top: auto; }
+  .notice a { color: #9bd; }
+  body.capture { background: #000; }
+  body.capture .stage { margin: 0; border-radius: 0; }
+</style>
+</head>
+<body>
+<div class="demo" id="demo">
+  <div class="panel" id="panel">
+    <strong>Planetarium 桌面播放器(原型)</strong>
+    <label>桌布包 <select id="pack"></select></label>
+    <button id="toggle">暫停</button>
+    <label><span>滑鼠視差</span><input type="checkbox" id="tilt" checked></label>
+    <label><span>振幅</span><input type="range" id="amount" min="0" max="0.5" step="0.05" value="0.4"></label>
+    <label><span>環境微動</span><input type="checkbox" id="ambient" checked></label>
+    <label><span>幀率上限</span><select id="fps"><option>15</option><option>24</option><option selected>30</option><option>60</option></select></label>
+    <div id="params"></div>
+    <div class="stats" id="stats"></div>
+    <div class="warnings" id="warnings"></div>
+    <div class="notice">GPL-3.0-or-later ·
+      <a href="https://github.com/EntropicRegression/planetarium" target="_blank" rel="noopener">原始碼</a></div>
+  </div>
+  <div class="stage" id="stage"></div>
+</div>
+<script src="../player.js"></script>
+<script>
+(async function () {
+  'use strict';
+  const SAMPLES = ['night-balcony', 'plasma', 'ripple', 'dunes'];
+  const base = (name) => `../../app/src/main/assets/samples/${name}/`;
+  const query = new URLSearchParams(location.search);
+  const stage = document.getElementById('stage');
+
+  if (query.get('capture')) {
+    // One frame, reproducible: no pointer, no ambient drift, the clock stepped at a fixed rate.
+    document.body.classList.add('capture');
+    document.getElementById('panel').remove();
+    const w = Number(query.get('w')) || 1080;
+    const h = Number(query.get('h')) || 2400;
+    const demo = document.getElementById('demo');
+    demo.style.cssText = `display:block;width:${w}px;height:${h}px`;
+    stage.style.cssText = `width:${w}px;height:${h}px`;
+    const player = new PlanetariumPlayer.Player(stage, {
+      trackPointer: false, ambient: false, tilt: false, preserveDrawingBuffer: true, pauseWhenHidden: false,
+      // Reproducible output at full size: the shader budget would adapt to this machine.
+      frameBudgetMs: 0, frameTimeoutMs: 0,
+    });
+    player.pause();
+    try {
+      await player.load(query.get('pack') || base('night-balcony'));
+      // The ResizeObserver reports the size asynchronously; wait for it.
+      for (let i = 0; i < 50 && player.canvas.width !== w; i++) await new Promise((r) => setTimeout(r, 20));
+      const t = Number(query.get('t')) || 0;
+      const fps = Number(query.get('fps')) || 30;
+      const tilt = { x: Number(query.get('tx')) || 0, y: Number(query.get('ty')) || 0 };
+      // Verification only: the page offset an Android capture was taken at (the desktop always uses 0.5).
+      if (query.has('off')) player.input.offsetX = Number(query.get('off'));
+      // Verification only: click=<x>,<y>,<sec> sends a real pointerdown/up at that fraction of the
+      // canvas at that time, through the same listeners a host's clicks go through.
+      const click = (query.get('click') || '').split(',').map(Number);
+      let clicked = click.length !== 3;
+      const steps = Math.round(t * fps);
+      for (let i = 0; i <= steps; i++) {
+        if (!clicked && i / fps >= click[2]) {
+          clicked = true;
+          const r = player.canvas.getBoundingClientRect();
+          const at = { clientX: r.left + r.width * click[0], clientY: r.top + r.height * click[1], pointerType: 'mouse', button: 0, bubbles: true };
+          player.canvas.dispatchEvent(new PointerEvent('pointerdown', at));
+          player.canvas.dispatchEvent(new PointerEvent('pointerup', at));
+        }
+        player.renderAt(i / fps, tilt);
+      }
+      document.title = 'DONE ' + player.warnings.length;
+      if (player.warnings.length) console.warn(player.warnings.join('\n'));
+    } catch (e) {
+      document.title = 'ERROR ' + e.message;
+    }
+    return;
+  }
+
+  const select = document.getElementById('pack');
+  for (const name of SAMPLES) select.add(new Option(name, base(name)));
+  let player = null;
+
+  async function show(url) {
+    if (player) player.destroy();
+    document.getElementById('warnings').textContent = '';
+    player = new PlanetariumPlayer.Player(stage, {
+      tilt: document.getElementById('tilt').checked,
+      tiltAmount: Number(document.getElementById('amount').value),
+      ambient: document.getElementById('ambient').checked,
+      maxFps: Number(document.getElementById('fps').value),
+      onWarning: (m) => { document.getElementById('warnings').textContent += m + '\n'; },
+    });
+    await player.load(url);
+    const box = document.getElementById('params');
+    box.textContent = '';
+    for (const p of player.params) {
+      const label = document.createElement('label');
+      label.textContent = p.id + ' ';
+      const input = document.createElement('input');
+      Object.assign(input, { type: 'range', min: p.min ?? 0, max: p.max ?? 1, step: 'any', value: p.value });
+      input.addEventListener('input', () => player.setParams({ [p.id]: Number(input.value) }));
+      label.appendChild(input);
+      box.appendChild(label);
+    }
+  }
+
+  select.addEventListener('change', () => show(select.value));
+  document.getElementById('toggle').addEventListener('click', (e) => {
+    if (player.hostPaused) { player.resume(); e.target.textContent = '暫停'; }
+    else { player.pause(); e.target.textContent = '繼續'; }
+  });
+  document.getElementById('tilt').addEventListener('change', (e) => player.setOptions({ tilt: e.target.checked }));
+  document.getElementById('ambient').addEventListener('change', (e) => player.setOptions({ ambient: e.target.checked }));
+  document.getElementById('amount').addEventListener('input', (e) => player.setOptions({ tiltAmount: Number(e.target.value) }));
+  document.getElementById('fps').addEventListener('change', (e) => player.setOptions({ maxFps: Number(e.target.value) }));
+  setInterval(() => {
+    // The demo page's own readout; the player itself keeps no timers.
+    if (player) document.getElementById('stats').textContent =
+      `${player.playing ? '播放中' : '已暫停'}  ${player.stats.fps.toFixed(1)} fps  ${player.stats.drawMs.toFixed(2)} ms/幀\n` +
+      `${player.canvas.width}×${player.canvas.height}`;
+  }, 500);
+  await show(select.value);
+})();
+</script>
+</body>
+</html>

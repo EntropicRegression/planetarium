@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- Records a test clip with the browser's own encoder (MediaRecorder) and PUTs it to tools/serve.mjs.
+     ?codec=vp9|avc&w=1920&h=1080&sec=6&out=video-test/clip-1080.webm
+     The picture: coloured corner squares (red top-left, green top-right, blue bottom-left, yellow
+     bottom-right) to check orientation and placement, a grid, a centre ring, and a small moving
+     bar with a frame counter so that playback is visible. GPL-3.0-or-later. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<canvas id="c"></canvas>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const w = Number(q.get('w')) || 1920, h = Number(q.get('h')) || 1080, sec = Number(q.get('sec')) || 6;
+  const codec = q.get('codec') || 'vp9';
+  const types = codec === 'avc'
+    ? ['video/mp4;codecs=avc1.640033', 'video/mp4;codecs=avc1.42E01F', 'video/mp4']
+    : ['video/webm;codecs=vp9'];
+  const mime = types.find((t) => MediaRecorder.isTypeSupported(t));
+  if (!mime) { document.title = 'ERROR no encoder for ' + codec; return; }
+  const c = document.getElementById('c');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  let frame = 0;
+  function draw() {
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, '#1b2a4a'); grad.addColorStop(1, '#4a1b3a');
+    g.fillStyle = grad; g.fillRect(0, 0, w, h);
+    g.strokeStyle = 'rgba(255,255,255,0.25)'; g.lineWidth = Math.max(1, h / 540);
+    for (let x = 0; x <= w; x += w / 16) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+    for (let y = 0; y <= h; y += h / 9) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+    const s = h / 6;
+    g.fillStyle = '#e33'; g.fillRect(0, 0, s, s);
+    g.fillStyle = '#3c3'; g.fillRect(w - s, 0, s, s);
+    g.fillStyle = '#36f'; g.fillRect(0, h - s, s, s);
+    g.fillStyle = '#ec2'; g.fillRect(w - s, h - s, s, s);
+    g.strokeStyle = '#fff'; g.lineWidth = h / 60;
+    g.beginPath(); g.arc(w / 2, h / 2, h / 4, 0, Math.PI * 2); g.stroke();
+    g.strokeRect(g.lineWidth / 2, g.lineWidth / 2, w - g.lineWidth, h - g.lineWidth);
+    const t = frame / 30;
+    g.fillStyle = '#fff';
+    g.fillRect(((t / sec) % 1) * (w - s), h - s * 1.6, s, s * 0.3);
+    g.font = `${Math.round(h / 12)}px monospace`; g.textAlign = 'center';
+    g.fillText(String(frame).padStart(4, '0'), w / 2, h / 2 + h / 30);
+    frame++;
+  }
+  draw();
+  const stream = c.captureStream(30);
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: Math.round(w * h * 30 * 0.1) });
+  const chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const done = new Promise((r) => (rec.onstop = r));
+  rec.start(1000);
+  const start = performance.now();
+  await new Promise((resolve) => {
+    const tick = () => {
+      const due = Math.floor(((performance.now() - start) / 1000) * 30);
+      while (frame <= due) draw();
+      if (performance.now() - start >= sec * 1000) return resolve();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  rec.stop();
+  await done;
+  const blob = new Blob(chunks, { type: mime });
+  const res = await fetch('/desktop-player/test-packs/' + q.get('out'), { method: 'PUT', body: blob });
+  document.title = res.ok ? `DONE ${mime} ${blob.size} bytes ${frame} frames` : 'ERROR upload ' + res.status;
+})().catch((e) => { document.title = 'ERROR ' + e; });
+</script></body></html>

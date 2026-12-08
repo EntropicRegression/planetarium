@@ -1,0 +1,5 @@
+{
+  "format": 1,
+  "name": "Baseline: one still image",
+  "layers": [ { "type": "image", "src": "sky.png", "depth": 1 } ]
+}

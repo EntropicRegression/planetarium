@@ -1,0 +1,175 @@
+<!doctype html>
+<!-- Measures what shader loops and passes cost on this GPU, to set the player's LIMITS from
+     numbers instead of guesses. Run through tools/capture.mjs with CAPTURE_GPU=1.
+     Every step is ramped up from small and stops before a single frame gets anywhere near the
+     driver's timeout (Windows TDR is 2 s): a step is skipped when the last one, doubled, would
+     pass STOP_MS. The results are PUT to test-packs/shaderbench.json; the title is "DONE ...".
+     GPL-3.0-or-later. -->
+<html><head><meta charset="utf-8"></head>
+<body>
+<script>
+(async () => {
+  const STOP_MS = 120;          // never start a step predicted above this
+  const ENOUGH_MS = 40;         // a series is long enough once a step costs this
+  const REPEAT = 5;             // median of this many frames per step
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 16;
+  const gl = canvas.getContext('webgl2', { antialias: false, depth: false, powerPreference: 'high-performance' });
+  if (!gl) throw new Error('no WebGL 2');
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  const timerQuery = !!gl.getExtension('EXT_disjoint_timer_query_webgl2');
+
+  const VERT = `#version 300 es
+in vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+  const BODIES = {
+    // A few ALU operations and one sin: a cheap raymarch / iteration step.
+    alu: 'a = a * 0.97 + sin(a + p.x * 0.001 + fi * 0.37);',
+    // One octave of value noise (four hashes, a smooth blend): the usual fbm building block.
+    noise: 'a += vnoise(p * 0.01 + vec2(fi * 1.7, fi * 0.9)) * 0.5;',
+    // One filtered texture read: blurs, feedback sampling.
+    tex: 'a += texture(uTex, uv + vec2(fi * 0.0013, fi * 0.0007)).r;',
+  };
+  const frag = (body) => `#version 300 es
+precision highp float; precision highp int;
+uniform int uN; uniform vec2 uRes; uniform sampler2D uTex;
+out vec4 o;
+float hash(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 q) {
+  vec2 i = floor(q), f = fract(q); vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+void main() {
+  vec2 p = gl_FragCoord.xy; vec2 uv = p / uRes; float a = 0.0;
+  for (int i = 0; i < uN; i++) { float fi = float(i); ${body} }
+  o = vec4(fract(a) * 0.001, 0.0, 0.0, 0.05);
+}`;
+  function program(fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.bindAttribLocation(p, 0, 'aPos');
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const noiseTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, noiseTex);
+  const px = new Uint8Array(1024 * 1024 * 4);
+  for (let i = 0; i < px.length; i++) px[i] = (i * 2654435761) >>> 24;
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1024, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+
+  const targets = {};
+  function target(w, h) {
+    const key = `${w}x${h}`;
+    if (targets[key]) return targets[key];
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return (targets[key] = { fb, w, h });
+  }
+  const pixel = new Uint8Array(4);
+  /** One frame: `passes` full-screen draws of `prog` with uN = n, waited for with a 1-pixel read. */
+  function frame(prog, t, n, passes) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
+    gl.viewport(0, 0, t.w, t.h);
+    gl.useProgram(prog);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uN'), n);
+    gl.uniform2f(gl.getUniformLocation(prog, 'uRes'), t.w, t.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, noiseTex);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); // idle before timing
+    const t0 = performance.now();
+    for (let i = 0; i < passes; i++) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return performance.now() - t0;
+  }
+  const yieldUi = () => new Promise((r) => setTimeout(r, 30));
+  async function measure(prog, t, n, passes) {
+    const times = [];
+    for (let i = 0; i < REPEAT; i++) {
+      const ms = frame(prog, t, n, passes);
+      times.push(ms);
+      if (ms > STOP_MS) break; // do not repeat something that slow
+      await yieldUi();
+    }
+    times.sort((a, b) => a - b);
+    return +times[Math.floor(times.length / 2)].toFixed(2);
+  }
+
+  const sizes = [[1920, 1080], [3840, 2160]];
+  const out = { renderer, timerQuery, stopMs: STOP_MS, loops: {}, passes: {} };
+  const progs = {};
+  for (const [name, body] of Object.entries(BODIES)) progs[name] = program(frag(body));
+  // Compile and warm up everything at a tiny size first.
+  for (const p of Object.values(progs)) frame(p, target(64, 64), 1, 1);
+
+  // 1. Loop length: iterations per pixel, doubled until a frame costs ENOUGH_MS.
+  for (const [name, prog] of Object.entries(progs)) {
+    for (const [w, h] of sizes) {
+      const t = target(w, h);
+      const rows = [];
+      const base = await measure(prog, t, 0, 1);
+      rows.push([0, base]);
+      let last = base;
+      for (let n = 16; n <= 65536; n *= 2) {
+        if (last * 2.2 > STOP_MS) break;
+        document.title = `at loops ${name} ${w}x${h} n=${n}`;
+        last = await measure(prog, t, n, 1);
+        rows.push([n, last]);
+        if (last >= ENOUGH_MS) break;
+      }
+      const [nMax, msMax] = rows[rows.length - 1];
+      out.loops[`${name}@${h}p`] = {
+        rows,
+        // Slope: ms per 1000 iterations per pixel, at this size.
+        msPer1000: nMax ? +(((msMax - base) / nMax) * 1000).toFixed(2) : null,
+      };
+    }
+  }
+
+  // 2. Passes: full-screen draws in one frame, a trivial one and a light one (alu, 64 iterations).
+  for (const [label, prog, n] of [['blend', progs.alu, 0], ['alu64', progs.alu, 64]]) {
+    for (const [w, h] of sizes) {
+      const t = target(w, h);
+      const rows = [];
+      let last = 0;
+      for (const k of [1, 2, 4, 8, 16, 32]) {
+        if (last * 2.2 > STOP_MS) break;
+        document.title = `at passes ${label} ${w}x${h} k=${k}`;
+        last = await measure(prog, t, n, k);
+        rows.push([k, last]);
+      }
+      out.passes[`${label}@${h}p`] = rows;
+    }
+  }
+
+  // Free the GPU memory before reporting.
+  for (const t of Object.values(targets)) gl.deleteFramebuffer(t.fb);
+  const lose = gl.getExtension('WEBGL_lose_context');
+  if (lose) lose.loseContext();
+
+  await fetch('../test-packs/shaderbench.json', { method: 'PUT', body: JSON.stringify(out, null, 1) });
+  document.title = 'DONE ' + JSON.stringify(Object.fromEntries(Object.entries(out.loops).map(([k, v]) => [k, v.msPer1000])));
+})().catch((e) => { document.title = 'ERROR ' + (e.message || e); });
+</script>
+</body></html>

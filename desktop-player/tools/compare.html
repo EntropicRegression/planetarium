@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- Side-by-side and pixel difference of two screenshots, for tools/capture.mjs. GPL-3.0-or-later.
+     ?a=<android.png>&b=<desktop.png>&top=300&bottom=1950  (rows compared; the rest is phone UI)
+     Left: Android, middle: desktop, right: difference x4. Title: "DONE <stats>". -->
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#fff}</style></head>
+<body><canvas id="c"></canvas>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const load = (src) => new Promise((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = fail; i.src = src; });
+  const [a, b] = await Promise.all([load(q.get('a')), load(q.get('b'))]);
+  const W = a.naturalWidth, H = a.naturalHeight;
+  const top = Number(q.get('top') || 0), bottom = Number(q.get('bottom') || H);
+  const read = (img) => { const c = new OffscreenCanvas(W, H); const g = c.getContext('2d'); g.drawImage(img, 0, 0, W, H); return g.getImageData(0, 0, W, H).data; };
+  const pa = read(a), pb = read(b);
+  const diff = new ImageData(W, H);
+  let sum = 0, over = 0, n = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const d = Math.max(Math.abs(pa[i] - pb[i]), Math.abs(pa[i + 1] - pb[i + 1]), Math.abs(pa[i + 2] - pb[i + 2]));
+    const v = Math.min(255, d * 4);
+    diff.data.set([v, v, v, 255], i);
+    if (y >= top && y < bottom) { sum += d; n++; if (d > 15) over++; }
+  }
+  const k = 0.5, w = W * k, h = H * k;
+  const c = document.getElementById('c');
+  c.width = w * 3 + 20; c.height = h;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(a, 0, 0, w, h);
+  g.drawImage(b, w + 10, 0, w, h);
+  const dc = new OffscreenCanvas(W, H); dc.getContext('2d').putImageData(diff, 0, 0);
+  g.drawImage(dc, 2 * w + 20, 0, w, h);
+  g.strokeStyle = '#f0f'; g.strokeRect(2 * w + 20, top * k, w, (bottom - top) * k);
+  document.title = `DONE mean=${(sum / n).toFixed(2)} over15=${(100 * over / n).toFixed(2)}%`;
+})().catch((e) => { document.title = 'ERROR ' + e; });
+</script></body></html>

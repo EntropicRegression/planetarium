@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "name": "Video placement test",
+  "canvas": { "width": 1080, "height": 2400 },
+  "parallax": { "strength": 0.045, "focus": 1.0 },
+  "layers": [
+    { "type": "image", "src": "sky.png", "depth": 1.0 },
+    { "type": "video", "src": "clip.mp4", "depth": 0.5,
+      "x": 0.1, "y": -0.15, "scale": 0.6, "rotation": 12, "opacity": 0.85, "blend": "screen" }
+  ]
+}

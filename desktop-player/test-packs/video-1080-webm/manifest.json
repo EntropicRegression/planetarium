@@ -1,0 +1,5 @@
+{
+  "format": 1,
+  "name": "Video test 1080.webm",
+  "layers": [ { "type": "video", "src": "clip.webm", "depth": 1 } ]
+}

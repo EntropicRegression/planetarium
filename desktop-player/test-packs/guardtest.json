@@ -1,0 +1,148 @@
+{
+ "size": "3840x2160",
+ "cases": {
+  "heavy": {
+   "atLoad": [
+    {
+     "src": "a.frag",
+     "disabled": false,
+     "scale": 0.25,
+     "msPerMpx": 31.196,
+     "predictedMs": 16.17,
+     "gpuMs": null
+    }
+   ],
+   "after": [
+    {
+     "src": "a.frag",
+     "disabled": false,
+     "scale": 0.25,
+     "msPerMpx": 31.196,
+     "predictedMs": 16.17,
+     "gpuMs": 13.46
+    }
+   ],
+   "fps": 30.5,
+   "warnings": [
+    "a.frag: nested loops run 4096 times (budget 1024)",
+    "a.frag: over the loop budget; render scale starts at 0.50",
+    "a.frag: predicted 258.8 ms per frame at full size on 3840x2160; render scale x0.25 to fit 8 ms"
+   ]
+  },
+  "late": {
+   "atLoad": [
+    {
+     "src": "a.frag",
+     "disabled": false,
+     "scale": 1,
+     "msPerMpx": 0.185,
+     "predictedMs": 1.53,
+     "gpuMs": null
+    }
+   ],
+   "after": [
+    {
+     "src": "a.frag",
+     "disabled": false,
+     "scale": 0.5,
+     "msPerMpx": 0.185,
+     "predictedMs": 0.38,
+     "gpuMs": 33.86
+    }
+   ],
+   "fps": 29,
+   "warnings": [
+    "a.frag: loop without a constant bound: for (int i = 0; i < n; i++)",
+    "a.frag: one frame took 135 ms on the GPU (limit 50); render scale 1.00 -> 0.50"
+   ]
+  },
+  "extreme": {
+   "atLoad": [],
+   "after": [],
+   "fps": 29,
+   "warnings": [
+    "a.frag: nested loops run 1000000 times (budget 1024)",
+    "layer a.frag skipped: a.frag: turned off: loops 977 times over the desktop budget, too slow even at the lowest render scale"
+   ]
+  },
+  "endless": {
+   "atLoad": [],
+   "after": [],
+   "fps": 29,
+   "warnings": [
+    "layer a.frag skipped: a.frag: refused: while / do loops are not allowed; use a for loop with a constant bound"
+   ]
+  }
+ },
+ "samples": {
+  "night-balcony": {
+   "layers": [
+    {
+     "src": "twinkle.frag",
+     "disabled": false,
+     "scale": 1,
+     "msPerMpx": 0.042,
+     "predictedMs": 0.02,
+     "gpuMs": 0.09
+    }
+   ],
+   "fps": 30.4,
+   "warnings": []
+  },
+  "plasma": {
+   "layers": [
+    {
+     "src": "plasma.frag",
+     "disabled": false,
+     "scale": 1,
+     "msPerMpx": 0.085,
+     "predictedMs": 0.7,
+     "gpuMs": 0.11
+    }
+   ],
+   "fps": 30.5,
+   "warnings": []
+  },
+  "ripple": {
+   "layers": [
+    {
+     "src": "ripple.frag",
+     "disabled": false,
+     "scale": 1,
+     "msPerMpx": 0.042,
+     "predictedMs": 0.37,
+     "gpuMs": 0.29
+    }
+   ],
+   "fps": 30,
+   "warnings": []
+  },
+  "dunes": {
+   "layers": [
+    {
+     "src": "dunes.frag",
+     "disabled": false,
+     "scale": 1,
+     "msPerMpx": 0,
+     "predictedMs": 0,
+     "gpuMs": null
+    }
+   ],
+   "fps": 30,
+   "warnings": []
+  }
+ },
+ "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Ti (0x00002805) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+ "timerQuery": true,
+ "lines": [
+  "PASS heavy: loaded, not refused",
+  "PASS heavy: render scale lowered to fit  (scale 0.25, predicted 16.17 ms)",
+  "PASS heavy: measured frame under the timeout  (GPU 13.46 ms)",
+  "PASS late: full size at load (probe saw it cheap)  (scale 1)",
+  "PASS late: timeout lowered the scale once, not twice for frames in flight  (scale 0.5, GPU 33.86 ms, disabled false)",
+  "PASS late: settles under the timeout  (GPU 33.86 ms)",
+  "PASS extreme: turned off at load with a warning  (a.frag: nested loops run 1000000 times (budget 1024) | layer a.frag skipped: a.frag: turned off: loops 977 times over the desktop budget, too slow even at the lowest render scale)",
+  "PASS while loop: refused  (layer a.frag skipped: a.frag: refused: while / do loops are not allowed; use a for loop with a constant bound)",
+  "PASS samples: none lowered or turned off  (night-balcony: 0.02ms/gpu 0.09; plasma: 0.7ms/gpu 0.11; ripple: 0.37ms/gpu 0.29; dunes: 0ms/gpu null)"
+ ]
+}

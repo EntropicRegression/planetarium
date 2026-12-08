@@ -8,3 +8,12 @@ local.properties
 app/src/main/assets/models/*.onnx
 spatial-editor/
 dist/
+
+# Desktop player: test media and comparison shots stay local (see desktop-player/README.md)
+desktop-player/compare/
+desktop-player/test-packs/**/*.mp4
+desktop-player/test-packs/**/*.webm
+desktop-player/test-packs/**/*.png
+# Code index and draft screenshots
+/.codegraph/
+docs/screenshots/pack-*

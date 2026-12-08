@@ -1,0 +1,5 @@
+{
+  "format": 1,
+  "name": "Video test 2160.mp4",
+  "layers": [ { "type": "video", "src": "clip.mp4", "depth": 1 } ]
+}

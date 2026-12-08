@@ -1,0 +1,61 @@
+<!doctype html>
+<!-- Plays a pack for a while and reports what the video costs, for tools/capture.mjs (run it with
+     CAPTURE_GPU=1 so the real GPU and video decoder are used).
+     ?pack=<url>&sec=12&w=1920&h=1080   Title: "DONE {json}". GPL-3.0-or-later. -->
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#000}</style></head>
+<body><div id="stage"></div>
+<script src="../player.js"></script>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const w = Number(q.get('w')) || 1920, h = Number(q.get('h')) || 1080, sec = Number(q.get('sec')) || 12;
+  const stage = document.getElementById('stage');
+  stage.style.cssText = `width:${w}px;height:${h}px`;
+  const player = new PlanetariumPlayer.Player(stage, { pauseWhenHidden: false, trackPointer: false, trackClicks: false, ambient: false });
+  await player.load(q.get('pack'));
+  const gl = player.gl;
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  const video = (player.scene.layers.find((l) => l.kind === 'video') || {});
+  const v = video.video;
+  let decoding = null;
+  if (v) {
+    const isWebm = /\.webm$/.test(v.currentSrc);
+    const config = {
+      type: 'file',
+      video: {
+        contentType: isWebm ? 'video/webm; codecs="vp09.00.40.08"' : 'video/mp4; codecs="avc1.640033"',
+        width: v.videoWidth, height: v.videoHeight, bitrate: 8e6, framerate: 30,
+      },
+    };
+    const info = await navigator.mediaCapabilities.decodingInfo(config);
+    decoding = { supported: info.supported, smooth: info.smooth, powerEfficient: info.powerEfficient };
+  }
+  document.title = 'PLAYING';
+  const q0 = v ? v.getVideoPlaybackQuality() : null;
+  const u0 = video.stats ? { ...video.stats } : null;
+  await new Promise((r) => setTimeout(r, sec * 1000));
+  const q1 = v ? v.getVideoPlaybackQuality() : null;
+  const out = {
+    renderer,
+    canvas: `${player.canvas.width}x${player.canvas.height}`,
+    fps: +player.stats.fps.toFixed(1),
+    drawMs: +player.stats.drawMs.toFixed(2),
+  };
+  if (v) {
+    const uploads = video.stats.uploads - u0.uploads;
+    Object.assign(out, {
+      video: `${v.videoWidth}x${v.videoHeight}`,
+      decoding,
+      decodedFrames: q1.totalVideoFrames - q0.totalVideoFrames,
+      droppedFrames: q1.droppedVideoFrames - q0.droppedVideoFrames,
+      uploadsPerSec: +(uploads / sec).toFixed(1),
+      uploadMs: uploads ? +((video.stats.uploadMs - u0.uploadMs) / uploads).toFixed(2) : 0,
+      textureMB: +((v.videoWidth * v.videoHeight * 4) / 1048576).toFixed(1),
+      looped: v.currentTime < sec,
+    });
+  }
+  player.pause();
+  document.title = 'DONE ' + JSON.stringify(out);
+})().catch((e) => { document.title = 'ERROR ' + e; });
+</script></body></html>

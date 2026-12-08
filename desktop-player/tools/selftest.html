@@ -1,0 +1,163 @@
+<!doctype html>
+<!-- Minimal checks of the player's desktop rules. Run through tools/capture.mjs; the title ends up
+     "DONE pass=N fail=M" and the page lists each check. GPL-3.0-or-later. -->
+<html><head><meta charset="utf-8"><style>body{font:13px monospace;margin:8px} .f{color:#c00}</style></head>
+<body>
+<div id="box" style="width:400px;height:300px;margin:20px;border:1px solid #888"></div>
+<pre id="out"></pre>
+<script>
+  // Count what the player asks of the page, installed before player.js loads.
+  window.__count = { raf: 0, timeout: 0, interval: 0, listeners: [] };
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (f) => { __count.raf++; return raf(f); };
+  const st = window.setTimeout.bind(window);
+  window.__realTimeout = st;
+  window.setTimeout = (...a) => { __count.timeout++; return st(...a); };
+  const si = window.setInterval.bind(window);
+  window.setInterval = (...a) => { __count.interval++; return si(...a); };
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, fn, opts) {
+    if (this === window || this === document) __count.listeners.push({ type, opts });
+    return add.call(this, type, fn, opts);
+  };
+</script>
+<script src="../player.js"></script>
+<script>
+(async () => {
+  const lines = [];
+  let pass = 0, fail = 0;
+  const check = (name, ok, detail) => { document.title = 'at: ' + name; ok ? pass++ : fail++; lines.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? '  (' + detail + ')' : ''}`); };
+  const wait = (ms) => new Promise((r) => __realTimeout(r, ms));
+  const P = window.PlanetariumPlayer;
+
+  // Static checks.
+  const cost = (src) => P.checkShaderCost(src);
+  check('while loop refused', !cost('void mainImage(out vec4 c, in vec2 p){ int i=0; while(i<3){i++;} }').ok);
+  check('do loop refused', !cost('void mainImage(out vec4 c, in vec2 p){ int i=0; do { i++; } while(i<3); }').ok);
+  const within = cost('void mainImage(out vec4 c, in vec2 p){ for(int i=0;i<1000;i++){} }');
+  check('for 0..1000 within budget', within.ok && !within.overBudget && within.warnings.length === 0);
+  const long = cost('void mainImage(out vec4 c, in vec2 p){ for(int i=0;i<4096;i++){} }');
+  check('for 0..4096 over budget: warned, not refused', long.ok && long.overBudget && long.ratio === 4, long.warnings.join('; '));
+  const nested = cost('void mainImage(out vec4 c, in vec2 p){ for(int i=0;i<200;i++){ for(int j=0;j<200;j++){} } }');
+  check('nested 200x200 over budget: warned, not refused', nested.ok && nested.overBudget && nested.worstIterations === 40000, nested.warnings.join('; '));
+  check('dynamic bound warned', cost('void mainImage(out vec4 c, in vec2 p){ for(int i=0;i<int(iTime);i++){} }').warnings.length === 1);
+  let refused = 0;
+  for (const bad of ['../x.png', 'a/../../x.png', '/etc/x.png', 'http://evil/x.png', 'C:/x.png', 'javascript:alert(1)']) {
+    try { P.packPath(bad); } catch (e) { refused++; }
+  }
+  check('paths outside the pack refused', refused === 6, `${refused}/6`);
+  check('inner .. kept inside', P.packPath('a/b/../c.png') === 'a/c.png');
+
+  // A pack whose files would be a script or an SVG is not loaded.
+  const files = new Map([
+    ['manifest.json', new Blob([JSON.stringify({ format: 1, layers: [
+      { type: 'image', src: 'evil.svg' }, { type: 'image', src: 'fake.png' }, { type: 'shader', src: 'x.js' },
+    ] })])],
+    ['evil.svg', new Blob(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)<\/script></svg>'])],
+    ['fake.png', new Blob(['<html><script>alert(1)<\/script></html>'])],
+    ['x.js', new Blob(['void mainImage(out vec4 c, in vec2 p){c=vec4(1.0);}'])],
+  ]);
+  const probe = new P.Player(document.createElement('canvas'), { trackPointer: false, onWarning: () => {} });
+  await probe.load({ files });
+  check('svg / disguised html / .js layers skipped', probe.scene.layers.length === 0 && probe.warnings.length === 3, probe.warnings.join(' | '));
+  probe.destroy();
+
+  // Runtime: rAF only while playing, none while paused, no timers of its own, passive pointermove.
+  __count.raf = 0; __count.timeout = 0; __count.interval = 0; __count.listeners = [];
+  const player = new P.Player(document.getElementById('box'), { pauseWhenHidden: false });
+  await player.load('../../app/src/main/assets/samples/night-balcony/');
+  const pm = __count.listeners.find((l) => l.type === 'pointermove');
+  check('pointermove listener is passive', !!pm && pm.opts && pm.opts.passive === true);
+  const allowed = ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'visibilitychange'];
+  check('only pointer + visibilitychange listeners on window/document',
+    __count.listeners.every((l) => allowed.includes(l.type)),
+    __count.listeners.map((l) => l.type).join(','));
+  check('every pointer listener is passive',
+    __count.listeners.filter((l) => l.type.startsWith('pointer')).every((l) => l.opts && l.opts.passive === true));
+  check('canvas stays inside its box', player.canvas.parentElement.id === 'box' && document.body.style.cssText === '');
+  const rafBefore = __count.raf;
+  const t0 = performance.now();
+  await wait(3000);
+  const playingRaf = __count.raf - rafBefore;
+  const drawn = player.stats.fps;
+  check('animates while playing', drawn > 20, `${drawn.toFixed(1)} fps drawn`);
+  check('frame rate capped at 30', drawn <= 31, `${drawn.toFixed(1)} fps`);
+  // Headless Chrome has no real vsync; there the floor is about 2 per frame. On a screen it is lower.
+  check('at most 2.5 rAF per drawn frame', playingRaf <= 2.5 * drawn * 3, `${playingRaf} rAF in 3 s, ${(playingRaf / (drawn * 3)).toFixed(2)} per frame`);
+  player.pause();
+  const rafPaused = __count.raf;
+  __count.timeout = 0; __count.interval = 0;
+  await wait(1000);
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 100, clientY: 100 }));
+  await wait(300);
+  check('no rAF while paused (even on pointermove)', __count.raf === rafPaused, `${__count.raf - rafPaused} rAF`);
+  check('no timers while paused', __count.timeout === 0 && __count.interval === 0, `timeout ${__count.timeout}, interval ${__count.interval}`);
+  player.resume();
+  await wait(300);
+  check('resumes', __count.raf > rafPaused);
+  // A still scene without tilt (dunes, uOffset fixed) stops asking for frames once drawn.
+  await player.load('../../app/src/main/assets/samples/dunes/');
+  await wait(300);
+  const rafStill = __count.raf;
+  await wait(700);
+  check('still scene: no rAF once drawn', __count.raf === rafStill, `${__count.raf - rafStill} rAF`);
+
+  // Clicks: a press on the canvas reaches the shaders (uTouch / iMouse), even when it is released
+  // before the next frame; a press on something laid over the canvas does not.
+  await player.load('../../app/src/main/assets/samples/ripple/');
+  await wait(300);
+  const box = player.canvas.getBoundingClientRect();
+  const at = { clientX: box.left + box.width * 0.5, clientY: box.top + box.height * 0.25, pointerType: 'mouse', button: 0, bubbles: true };
+  player.canvas.dispatchEvent(new PointerEvent('pointerdown', at));
+  player.canvas.dispatchEvent(new PointerEvent('pointerup', at));
+  const heldForAFrame = player.input.touchDown;
+  const where = `${player.input.touchX.toFixed(0)},${player.input.touchY.toFixed(0)} of ${player.canvas.width}x${player.canvas.height}`;
+  await wait(250);
+  check('quick click is held for one frame, then released', heldForAFrame && !player.input.touchDown, where);
+  check('click lands in buffer pixels', Math.abs(player.input.touchX - player.canvas.width * 0.5) < 2 && Math.abs(player.input.touchY - player.canvas.height * 0.25) < 2, where);
+  const cover = document.createElement('div');
+  cover.style.cssText = `position:fixed;left:${box.left}px;top:${box.top}px;width:${box.width}px;height:${box.height}px`;
+  document.body.appendChild(cover);
+  cover.dispatchEvent(new PointerEvent('pointerdown', at));
+  check('press on an element over the canvas ignored', !player.input.touchDown);
+  cover.remove();
+  player.canvas.dispatchEvent(new PointerEvent('pointerdown', { ...at, button: 2 }));
+  check('right button ignored', !player.input.touchDown);
+  player.pause();
+  const rafClickPaused = __count.raf;
+  __count.timeout = 0;
+  player.canvas.dispatchEvent(new PointerEvent('pointerdown', at));
+  player.canvas.dispatchEvent(new PointerEvent('pointerup', at));
+  await wait(300);
+  check('click while paused: no rAF, no timer', __count.raf === rafClickPaused && __count.timeout === 0, `${__count.raf - rafClickPaused} rAF, ${__count.timeout} timers`);
+  player.resume();
+  await wait(300);
+
+  // Video layer: decoded frames drive the drawing; pausing the player pauses the video and stops all frames.
+  await player.load('../test-packs/video-1080-mp4/');
+  const vlayer = player.scene.layers.find((l) => l.kind === 'video');
+  await wait(1500);
+  check('video layer loaded and uploading frames', !!vlayer && vlayer.stats.uploads > 20, vlayer ? `${vlayer.stats.uploads} uploads, ${vlayer.stats.width}x${vlayer.stats.height}` : player.warnings.join(' | '));
+  check('video playing while the player plays', !!vlayer && !vlayer.video.paused);
+  player.pause();
+  const rafVideoPaused = __count.raf;
+  const uploadsPaused = vlayer ? vlayer.stats.uploads : 0;
+  __count.timeout = 0; __count.interval = 0;
+  await wait(800);
+  check('pause: video paused, no rAF, no timers, no uploads', !!vlayer && vlayer.video.paused && __count.raf === rafVideoPaused
+    && __count.timeout === 0 && __count.interval === 0 && vlayer.stats.uploads === uploadsPaused,
+    `${__count.raf - rafVideoPaused} rAF, ${__count.timeout} timers, ${vlayer ? vlayer.stats.uploads - uploadsPaused : '-'} uploads`);
+  player.resume();
+  await wait(500);
+  check('resume: video plays again', !!vlayer && !vlayer.video.paused && vlayer.stats.uploads > uploadsPaused);
+  await player.load('../../app/src/main/assets/samples/dunes/');
+  check('replacing the pack releases the video', !!vlayer && !vlayer.video.getAttribute('src'));
+
+  player.destroy();
+  check('destroy removes the canvas', !document.querySelector('#box canvas'));
+
+  document.getElementById('out').innerHTML = lines.map((l) => l.startsWith('FAIL') ? `<span class="f">${l}</span>` : l).join('\n');
+  document.title = `DONE pass=${pass} fail=${fail}`;
+})().catch((e) => { document.getElementById('out').textContent = String(e.stack || e); document.title = 'ERROR ' + e; });
+</script>
+</body></html>
