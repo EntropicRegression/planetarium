@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "name": "沙丘視差(電腦版)",
+  "canvas": { "width": 1920, "height": 1080 },
+  "layers": [
+    { "type": "shader", "src": "dunes.frag", "depth": 1 }
+  ]
+}

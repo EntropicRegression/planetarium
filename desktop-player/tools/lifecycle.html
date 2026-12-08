@@ -1,0 +1,112 @@
+<!doctype html>
+<!-- Lifecycle checks for embedding hosts (0.3.1): destroy() gives the WebGL context back at once,
+     swapping packs many times holds one live context, a host canvas can be reused after destroy,
+     destroy during a load is clean, pause/resume stop and start frames, and the "low VRAM" flow
+     (destroy, show a still poster, create again) works. Run through tools/capture.mjs; the title
+     ends up "DONE pass=N fail=M". GPL-3.0-or-later. -->
+<html><head><meta charset="utf-8"><style>body{font:13px monospace;margin:8px} .f{color:#c00} #box{width:480px;height:270px;border:1px solid #888;position:relative}</style></head>
+<body>
+<div id="box"></div>
+<canvas id="own" width="320" height="180" style="width:320px;height:180px"></canvas>
+<pre id="out"></pre>
+<script>
+  window.__raf = 0;
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (f) => { window.__raf++; return raf(f); };
+</script>
+<script src="../player.js"></script>
+<script>
+(async () => {
+  const P = window.PlanetariumPlayer;
+  const lines = [];
+  let pass = 0, fail = 0;
+  const check = (name, ok, detail) => { document.title = 'after: ' + name; console.log((ok ? 'PASS ' : 'FAIL ') + name); ok ? pass++ : fail++; lines.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? '  (' + detail + ')' : ''}`); };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const box = document.getElementById('box');
+  const IMAGES = '../samples/night-balcony/';
+  const SHADER = '../samples/plasma/';
+  const opts = { trackPointer: false, trackClicks: false, pauseWhenHidden: false, onWarning: () => {} };
+  /** Draws a frame and reads the middle pixel; the clear colour is about (10, 10, 15). */
+  const middle = (player) => {
+    player.renderAt(1, { x: 0, y: 0 });
+    const gl = player.gl;
+    const px = new Uint8Array(4);
+    gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return px;
+  };
+  const drew = (px) => px[0] + px[1] + px[2] > 45;
+
+  check('version 0.3.1, GPL-3.0-or-later, source link', P.VERSION === '0.3.1' && P.LICENSE === 'GPL-3.0-or-later' && /github\.com\/EntropicRegression\/planetarium/.test(P.SOURCE_URL), `${P.VERSION} ${P.LICENSE}`);
+
+  // destroy() on a player in an element: context lost at once, canvas gone.
+  let player = await P.create(box, IMAGES, opts);
+  const firstGl = player.gl;
+  check('a pack in an element draws', drew(middle(player)));
+  player.destroy();
+  check('destroy() loses the context immediately', firstGl.isContextLost());
+  check('destroy() removes its canvas from the element', box.querySelector('canvas') === null);
+
+  // Swapping packs 24 times (more than Chrome's 16 live contexts): every old context is lost.
+  const gls = [];
+  for (let i = 0; i < 24; i++) {
+    player = await P.create(box, i % 2 ? SHADER : IMAGES, opts);
+    gls.push(player.gl);
+    if (i < 23) player.destroy();
+  }
+  const live = gls.filter((g) => !g.isContextLost()).length;
+  check('24 swaps leave exactly one live context', live === 1, `${live} live`);
+  check('the last pack still draws after the swaps', drew(middle(player)));
+  check('one canvas in the element', box.querySelectorAll('canvas').length === 1);
+
+  // pause / resume: no frames while paused.
+  player.pause();
+  await wait(100);
+  const rafPaused = window.__raf;
+  await wait(400);
+  check('pause(): not playing, no requestAnimationFrame', !player.playing && window.__raf === rafPaused, `${window.__raf - rafPaused} frames`);
+  player.resume();
+  await wait(400);
+  check('resume(): playing and drawing again', player.playing && window.__raf > rafPaused);
+
+  // Low-VRAM flow: destroy, show a still poster in its place, later create again.
+  player.destroy();
+  const poster = document.createElement('img');
+  poster.src = IMAGES + 'sky.png';
+  poster.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover';
+  box.appendChild(poster);
+  check('low VRAM: after destroy only the poster is in the element', box.querySelectorAll('canvas').length === 0 && box.contains(poster));
+  await wait(200);
+  poster.remove();
+  player = await P.create(box, SHADER, opts);
+  check('low VRAM: create again after the poster, and it draws', drew(middle(player)) && !player.gl.isContextLost());
+  player.destroy();
+
+  // A canvas the host owns: lost on destroy, restored for the next player on it.
+  const own = document.getElementById('own');
+  let p1 = await P.create(own, IMAGES, opts);
+  const ownGl = p1.gl;
+  p1.destroy();
+  check('host canvas: context lost after destroy, canvas kept', ownGl.isContextLost() && own.isConnected);
+  let p2 = await P.create(own, SHADER, opts);
+  check('host canvas: a new player on it restores the context and draws', !p2.gl.isContextLost() && drew(middle(p2)));
+  p2.destroy();
+  let p3 = await P.create(own, IMAGES, opts);
+  check('host canvas: works a third time', drew(middle(p3)));
+  p3.destroy();
+
+  // destroy while a pack is still loading: no scene, context lost, no error.
+  let loadError = null;
+  const p4 = new P.Player(box, opts);
+  const loading = p4.load(IMAGES).catch((e) => { loadError = e; });
+  p4.destroy();
+  await loading;
+  check('destroy during load: clean, context lost, nothing left', !loadError && p4.gl.isContextLost() && !p4.scene && box.querySelectorAll('canvas').length === 0, loadError && String(loadError));
+  p4.destroy();
+  check('destroy() twice is harmless', true);
+
+  document.getElementById('out').innerHTML = lines.map((l) => l.startsWith('FAIL') ? `<span class="f">${l}</span>` : l).join('\n');
+  lines.forEach((l) => console.log(l));
+  document.title = `DONE pass=${pass} fail=${fail}`;
+})().catch((e) => { document.getElementById('out').textContent = String(e.stack || e); document.title = 'ERROR ' + e; });
+</script>
+</body></html>

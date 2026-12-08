@@ -103,6 +103,8 @@
 
   const select = document.getElementById('pack');
   for (const name of SAMPLES) select.add(new Option(name, base(name)));
+  // The desktop (16:9) editions in ../samples: laid out again for a landscape screen.
+  for (const name of SAMPLES) select.add(new Option(name + '(電腦版)', `../samples/${name}/`));
   let player = null;
 
   async function show(url) {

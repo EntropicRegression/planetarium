@@ -44,11 +44,11 @@ android {
 }
 
 // The AI studio shows the spatial wallpaper editor (the spatial-editor folder, a repository of
-// its own). Only its page, style sheet and scripts go into the app, under assets/editor.
+// its own). Only its page, style sheet, icon and scripts go into the app, under assets/editor.
 val copyEditor = tasks.register<Copy>("copyEditor") {
     val editor = rootProject.layout.projectDirectory.dir("spatial-editor")
     from(editor) {
-        include("index.html", "style.css", "js/**")
+        include("index.html", "style.css", "favicon.svg", "favicon-32.png", "js/**")
     }
     into(layout.buildDirectory.dir("generated/editor/editor"))
     doFirst {

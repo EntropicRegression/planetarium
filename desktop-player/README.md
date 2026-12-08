@@ -1,4 +1,4 @@
-# Planetarium 桌面播放器(原型 0.3.0)
+# Planetarium 桌面播放器(原型 0.3.1)
 
 在網頁的 WebGL 2 canvas 裡播放 Planetarium 桌布包(格式見 [../docs/PACK_FORMAT.md](../docs/PACK_FORMAT.md))。
 用在三個地方:嵌入其他程式的背景層、Lively Wallpaper 的網頁桌布,以及匯出 PNG 和影片時用來繪製畫格。
@@ -22,7 +22,7 @@
   player.setParams({ speed: 2 }); // 桌布包的 params
   player.setOptions({ maxFps: 24, tiltAmount: 0.3, ambient: false });
   player.renderAt(4.0, { x: 0, y: 0 }); // 匯出用:畫出第 4 秒的畫面,回傳 canvas
-  player.destroy();
+  player.destroy();               // 刪除貼圖與 program,並立刻釋放 WebGL context(0.3.1)
 </script>
 ```
 
@@ -82,6 +82,14 @@
   - 網址來源直接串流影片;`files` / `read` 來源會轉成 blob URL,換桌布包或 `destroy` 時釋放。
   - `renderAt` 遇到影片圖層時,畫的是影片當下那一格,不會依時間跳到對應的格。逐格匯出還需要另外做。
 
+## 嵌入宿主與 context 釋放(0.3.1)
+
+- `destroy()` 除了刪除貼圖、program 和頂點緩衝,還會呼叫 `WEBGL_lose_context.loseContext()`,
+  立刻把 context 和顯存還給瀏覽器,不用等垃圾回收。所以同一頁反覆換包時,不會累積多個 context(Chrome 同時最多 16 個)。
+- 播放器自己建立的 canvas 會在 destroy 時移除。宿主自備的 `<canvas>` 會留著;之後在同一個 canvas 上建立新播放器,會自動還原 context。
+- 載入途中呼叫 `destroy()` 是安全的:載入完成後不會建立場景。
+- API 在 0.3.x 內不變。嵌入 project hoshimi 的建議設定與時機見 [HOSHIMI.md](HOSHIMI.md)。
+
 ## 驗證
 
 需要用 HTTP 提供 repo 根目錄,因為播放器要 fetch 桌布包的檔案:
@@ -93,7 +101,8 @@ node desktop-player/tools/capture.mjs "C:/Program Files/Google/Chrome/Applicatio
   night-balcony plasma ripple dunes
 ```
 
-- `demo/index.html`:互動展示,播放器放在面板旁的一個框裡;加上 `?capture=1` 會畫出可重現的單一畫格。
+- `demo/index.html`:互動展示,播放器放在面板旁的一個框裡;加上 `?capture=1` 會畫出可重現的單一畫格。選單裡也有四個範例的電腦版。
+- `tools/lifecycle.html`:嵌入宿主用的生命週期檢查(0.3.1):`destroy()` 立刻釋放 context、連續換包 24 次只剩一個 context、宿主自備的 canvas 在 destroy 後還能給下一個播放器用、載入途中 destroy、暫停與恢復、低顯存流程(destroy → 靜態 poster → 重新建立)。
 - `tools/selftest.html`:最小檢查,包括暫停時沒有 rAF 也沒有計時器、passive 監聽、成本檢查、路徑與檔案類型、點擊(快速點擊、蓋住的元素、右鍵、暫停時),以及影片圖層的暫停與釋放。
 - `demo/?capture=1&click=x,y,秒`:在指定時間、canvas 的指定比例位置送出一次真實的點擊(驗證用)。
 - `tools/shaderbench.html`:shader 成本實測(迴圈長度 × 三種迴圈內容 × 1080p / 4K,以及 pass 數)。逐步加倍,上一步的兩倍超過 120 ms 就停止,結果寫到 `test-packs/shaderbench.json`。
@@ -103,6 +112,34 @@ node desktop-player/tools/capture.mjs "C:/Program Files/Google/Chrome/Applicatio
 - `test-packs/`:影片測試用的桌布包(1080p / 2160p 的 WebM 與 MP4、擺放測試、只有圖片的基準)。repo 只收 `manifest.json`,影片和圖片太大不收,用 `tools/make-clip.html` 在本機重新產生。
 - `tools/compare.html`:Android 截圖和桌面截圖的並排圖與差異圖。
 - `compare/`:對照結果。`android-*.png` 是模擬器上的動態桌布預覽,`desktop-*.png` 是這支播放器的輸出,`sbs-*.png` 是並排加差異圖。這些截圖只留在本機,不進 repo。
+
+## 電腦版範例(`samples/`)
+
+`app/src/main/assets/samples` 的四個範例是直式手機版。`samples/` 裡是各自的電腦版:16:9 的 1920×1080 畫布,
+在橫式畫面上重新排版,不是把直式延伸出來。手機版維持不變。
+
+**為什麼另外做成橫式包,而不是一個包放多種比例**:PACK_FORMAT 的 `canvas` 一個包只有一個,
+Android App、這支播放器和編輯器都照這個規則運作。要讓同一個包帶多種版面,得同時修改格式、三邊的程式和匯入檢查,
+而現有格式已經能完整描述一個橫式包。另外,App 會自動把 `assets/samples` 裡的每個資料夾加進手機的桌布庫,
+橫式包放在那裡會出現在手機上,所以放在這裡,由播放器、展示頁和日後的 Lively 匯出使用。
+
+共同規則:
+
+- 畫布 1920×1080。21:9 的螢幕會上下各裁掉約 12%,所以那兩條帶狀區域裡沒有重要的東西。
+- 主體放在中間偏右、底部以上:桌面圖示在左側,工作列在底部。
+- 視差 `strength` 0.07:最近的圖層每邊有約 6.7% 的出血,播放器會把圖層放大到滑鼠視差時邊緣不露黑。
+  滑鼠的傾斜量約是手機的 40%,所以比手機版的 0.045 大。
+- uOffset 固定 0.5。手機版靠換頁捲動移動的 shader,在電腦版改用 `uTilt`(滑鼠)移動。
+- shader 都通過 0.3.0 的成本檢查(迴圈最多 5 次,倍率 1)。
+
+| 範例 | 橫式的做法 |
+|---|---|
+| `night-balcony` | 用 `tools/make_night_balcony_desktop.py` 在 480×270 的格子上重新畫(放大 4 倍,不平滑)。台北 101 和旁邊的天際線是手機版產生器畫出的同一批像素;天空、山丘、陽台和貓是為寬畫面重新構圖。月亮在塔左邊,貓和冷氣室外機在右邊(畫面 77–86%)。星星閃爍改成每格 12 px,和手機上同樣大小。 |
+| `dunes` | 改成 mainImage 寫法,有 canvas 時才會按畫布裁切;太陽移到右邊 62%、高度 56%;沙丘頻率減半,在寬畫面上比較平緩;換頁捲動改成滑鼠視差。 |
+| `plasma` | 本來就以高度為單位,橫式不會變形;換頁捲動改成滑鼠微移。 |
+| `ripple` | 地磚以高度為單位,橫式仍是正方形;點擊的水波在點擊位置、是圓的;換頁捲動改成滑鼠微移地板。 |
+
+`test-packs/video-landscape/` 是橫式畫布上擺放、旋轉影片的測試包。
 
 ## 影片負擔實測
 

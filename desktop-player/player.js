@@ -1,5 +1,5 @@
 /*!
- * Planetarium desktop player 0.3.0 (prototype)
+ * Planetarium desktop player 0.3.1 (prototype)
  * Plays a Planetarium wallpaper pack (docs/PACK_FORMAT.md) in a WebGL 2 canvas, for desktop
  * hosts: an embedding page (a background layer), Lively Wallpaper, or an exporter that renders
  * still frames and video.
@@ -19,7 +19,7 @@
 (function (root) {
   'use strict';
 
-  const VERSION = '0.3.0';
+  const VERSION = '0.3.1';
   const SOURCE_URL = 'https://github.com/EntropicRegression/planetarium';
   const LICENSE = 'GPL-3.0-or-later';
 
@@ -31,6 +31,12 @@
   const SPRITE_UNIT = 2;
   const DEPTH_MAP_SIZE = 1024;
   const MAX_FRAME_STEP_SEC = 0.1;
+  /**
+   * destroy() releases its WebGL context at once (WEBGL_lose_context) rather than leaving it to
+   * the garbage collector, so a host swapping packs never holds two contexts. A canvas the host
+   * gave us keeps its extension here, so a later player on the same canvas can restore it.
+   */
+  const LOST_BY_DESTROY = new WeakMap();
 
   /**
    * Desktop budget for shaders: see checkShaderCost. Set from measurements on an RTX 4060 Ti
@@ -1404,6 +1410,10 @@ void main() {
       });
       if (!gl) throw new Error('PlanetariumPlayer: WebGL 2 is not available');
       this.gl = gl;
+      // The host's canvas, released by an earlier player's destroy(): ask for the context back.
+      const lost = gl.isContextLost() ? LOST_BY_DESTROY.get(this.canvas) : null;
+      const lose = lost && lost.lose;
+      if (gl.isContextLost() && !lose) throw new Error('PlanetariumPlayer: the canvas has lost its WebGL context');
 
       this.input = { offsetX: 0.5, tiltX: 0, tiltY: 0, touchX: 0, touchY: 0, touchDown: false };
       this.scene = null;
@@ -1420,7 +1430,7 @@ void main() {
       this.hostPaused = false;
       this.docHidden = false;
       this.destroyed = false;
-      this.contextLost = false;
+      this.contextLost = !!lose;
       this.stats = { fps: 0, drawMs: 0 };
       this._statsFrames = 0;
       this._statsStart = 0;
@@ -1434,7 +1444,12 @@ void main() {
       this._lastTick = 0;
       this._nextDueWall = 0;
 
-      this._initGl();
+      if (lose) {
+        this._restoring = new Promise((resolve) => { this._restored = resolve; });
+        LOST_BY_DESTROY.delete(this.canvas);
+      } else {
+        this._initGl();
+      }
       this._onFrame = this._onFrame.bind(this);
       this._onPointerMove = (e) => this._pointerFromEvent(e);
       this._onVisibility = () => {
@@ -1450,10 +1465,18 @@ void main() {
       this._onRestored = () => {
         this.contextLost = false;
         this._initGl();
+        if (this._restored) {
+          // The restore asked for in the constructor: load() is waiting for it.
+          this._restored();
+          this._restored = null;
+          return;
+        }
         if (this._pack) this.load(this._pack).catch((err) => this._warn(String(err)));
       };
       this.canvas.addEventListener('webglcontextlost', this._onLost);
       this.canvas.addEventListener('webglcontextrestored', this._onRestored);
+      // After the loss event has been fully dispatched (a microtask would run in the middle of it).
+      if (lose) lost.seen.then(() => setTimeout(() => lose.restoreContext(), 0));
       this._onPointerDown = (e) => this._pressFromEvent(e, true);
       this._onPointerUp = (e) => this._pressFromEvent(e, false);
       if (this.options.trackPointer || this.options.trackClicks) root.addEventListener('pointermove', this._onPointerMove, { passive: true });
@@ -1477,6 +1500,7 @@ void main() {
       const vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
       const vbo = gl.createBuffer();
+      this._quad = { vao, vbo };
       gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
@@ -1517,6 +1541,19 @@ void main() {
 
     /** Loads a pack (a source for loadPack, or what loadPack returned) and shows it. */
     async load(source) {
+      if (this._restoring) {
+        let timer = 0;
+        const late = new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('PlanetariumPlayer: the browser did not give the canvas its WebGL context back')), 5000);
+        });
+        try {
+          await Promise.race([this._restoring, late]);
+        } finally {
+          clearTimeout(timer);
+        }
+        this._restoring = null;
+      }
+      if (this.destroyed) return this;
       const pack = source && source.manifest && source.read ? source : await loadPack(source);
       this._pack = pack;
       const layers = [];
@@ -1709,9 +1746,36 @@ void main() {
       this._dropGpuQueries();
       if (this.scene) this.scene.layers.forEach((l) => l.release());
       this.scene = null;
-      for (const key of Object.keys(this._programs)) this.gl.deleteProgram(this._programs[key]);
+      const gl = this.gl;
+      for (const key of Object.keys(this._programs || {})) gl.deleteProgram(this._programs[key]);
       this._programs = {};
-      if (this.ownsCanvas) this.canvas.remove();
+      if (this._quad) {
+        gl.deleteVertexArray(this._quad.vao);
+        gl.deleteBuffer(this._quad.vbo);
+        this._quad = null;
+      }
+      // Give the context (and its VRAM) back now, not whenever the garbage collector runs.
+      const lose = gl.isContextLost() ? null : gl.getExtension('WEBGL_lose_context');
+      if (lose) {
+        if (!this.ownsCanvas) {
+          // Only a loss whose event was dispatched with its default prevented can be restored.
+          const seen = new Promise((resolve) => {
+            this.canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); resolve(); }, { once: true });
+          });
+          LOST_BY_DESTROY.set(this.canvas, { lose, seen });
+        }
+        lose.loseContext();
+      }
+      if (this._restored) {
+        this._restored();
+        this._restored = null;
+      }
+      if (this.ownsCanvas) {
+        // A zero-size canvas also drops the drawing buffer if the extension is missing.
+        this.canvas.width = 1;
+        this.canvas.height = 1;
+        this.canvas.remove();
+      }
     }
 
     // -------------------------------------------------------------- internals

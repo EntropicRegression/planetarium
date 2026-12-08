@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "name": "流動極光(電腦版)",
+  "canvas": { "width": 1920, "height": 1080 },
+  "layers": [
+    { "type": "shader", "src": "plasma.frag", "depth": 1 }
+  ],
+  "params": [
+    { "id": "speed", "type": "float", "min": 0, "max": 3, "default": 1 }
+  ]
+}

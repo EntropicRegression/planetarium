@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "name": "陽台夜景・台北 101(電腦版)",
+  "canvas": { "width": 1920, "height": 1080 },
+  "parallax": { "strength": 0.07, "focus": 1.0 },
+  "layers": [
+    { "type": "image",  "src": "sky.png",      "depth": 1.0 },
+    { "type": "shader", "src": "twinkle.frag", "depth": 0.95, "blend": "add", "scale": 0.25 },
+    { "type": "image",  "src": "far.png",      "depth": 0.85 },
+    { "type": "image",  "src": "tower.png",    "depth": 0.7 },
+    { "type": "image",  "src": "city.png",     "depth": 0.5 },
+    { "type": "image",  "src": "hill.png",     "depth": 0.3 },
+    { "type": "image",  "src": "balcony.png",  "depth": 0.05, "sprites": [
+      { "src": "cat-tail.png", "frames": 7, "x": 1488, "y": 808, "play": "swing",     "period": 3.2 },
+      { "src": "cat-ears.png", "frames": 5, "x": 1560, "y": 680, "play": "sometimes", "fps": 9, "every": 7 }
+    ] }
+  ]
+}
